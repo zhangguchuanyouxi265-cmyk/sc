@@ -1,0 +1,945 @@
+-- Client-side (LocalScript / Executor)
+-- 二足歩行マイクラのブタ（四角いブロック造形・特徴的な離れ目・突き出た鼻・蹄・しっぽ・マイクラ歩行アニメ・座り対応・空マイクラシェーダー）
+-- 左上の開閉ボタンで枠表示切替 / ドラッグで枠移動可 / スキンが途中で消えない自動維持＆自動再生成ガード搭載
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local existingGui = playerGui:FindFirstChild("MinecraftPigHubGui")
+if existingGui then
+	existingGui:Destroy()
+end
+local oldFolder = workspace:FindFirstChild("MinecraftPigVisualFolder")
+if oldFolder then
+	oldFolder:Destroy()
+end
+local oldSkyFolder = workspace:FindFirstChild("MinecraftSkyBlocksFolder")
+if oldSkyFolder then
+	oldSkyFolder:Destroy()
+end
+
+local isMenuOpen = true
+local isPigOn = false
+local isHeadlessOn = false
+local isShaderOn = false
+local isHandsUpOn = false
+local isSitPoseOn = false
+
+local visualFolder = nil
+local pigModel = nil
+local currentParts = nil
+local currentTracked = nil
+local renderConnection = nil
+local skyRenderConnection = nil
+local charAddedConnection = nil
+local savedTransparencies = {}
+
+-- 空マイクラ＆シェーダー復元用バックアップ
+local savedLighting = nil
+local createdShaderInstances = {}
+local savedWorldMaterials = {}
+local skyBlocksFolder = nil
+
+-- マインクラフトのブタのカラーパレット
+local P = {
+	PigPink = Color3.fromRGB(240, 165, 162),       -- メインのブタピンク
+	PigLight = Color3.fromRGB(248, 186, 182),      -- 鼻・ハイライトの明るいピンク
+	PigShade = Color3.fromRGB(214, 134, 132),      -- 影・側面の濃いピンク
+	NostrilBrown = Color3.fromRGB(142, 74, 68),    -- 鼻の穴の茶色
+	HoofBrown = Color3.fromRGB(122, 68, 56),       -- 足先（蹄）の茶色
+	EyeWhite = Color3.fromRGB(252, 252, 252),      -- 白目（内側）
+	EyeBlack = Color3.fromRGB(20, 20, 22),         -- 黒目（外側）
+}
+
+local SCALE = 1.28
+
+-- ==========================================
+-- 1. 空マイクラシェーダー（マイクラ青空・四角い雲・太陽・ブロック質感）
+-- ==========================================
+local function destroyMinecraftSkyBlocks()
+	if skyRenderConnection then
+		skyRenderConnection:Disconnect()
+		skyRenderConnection = nil
+	end
+	if skyBlocksFolder then
+		skyBlocksFolder:Destroy()
+		skyBlocksFolder = nil
+	end
+end
+
+local function createMinecraftSkyBlocks()
+	destroyMinecraftSkyBlocks()
+
+	skyBlocksFolder = Instance.new("Folder")
+	skyBlocksFolder.Name = "MinecraftSkyBlocksFolder"
+	skyBlocksFolder.Parent = workspace
+
+	-- マイクラの四角い太陽
+	local sunPart = Instance.new("Part")
+	sunPart.Name = "MCSquareSun"
+	sunPart.Size = Vector3.new(44, 4, 44)
+	sunPart.Color = Color3.fromRGB(255, 252, 210)
+	sunPart.Material = Enum.Material.Neon
+	sunPart.Anchored = true
+	sunPart.CanCollide = false
+	sunPart.CanTouch = false
+	sunPart.CanQuery = false
+	sunPart.CastShadow = false
+	sunPart.Parent = skyBlocksFolder
+
+	local sunRim = Instance.new("Part")
+	sunRim.Name = "MCSquareSunRim"
+	sunRim.Size = Vector3.new(54, 3, 54)
+	sunRim.Color = Color3.fromRGB(255, 232, 130)
+	sunRim.Material = Enum.Material.Neon
+	sunRim.Transparency = 0.45
+	sunRim.Anchored = true
+	sunRim.CanCollide = false
+	sunRim.CanTouch = false
+	sunRim.CanQuery = false
+	sunRim.CastShadow = false
+	sunRim.Parent = skyBlocksFolder
+
+	-- マイクラ特有の平らで四角い白い雲ブロック群
+	local clouds = {}
+	local cloudConfigs = {
+		{ x = -180, y = 210, z = -120, sx = 96, sz = 48 },
+		{ x = 40,   y = 214, z = -220, sx = 128, sz = 64 },
+		{ x = 220,  y = 208, z = -60,  sx = 80, sz = 48 },
+		{ x = -240, y = 212, z = 140,  sx = 112, sz = 56 },
+		{ x = 20,   y = 216, z = 180,  sx = 144, sz = 64 },
+		{ x = 260,  y = 210, z = 210,  sx = 96, sz = 48 },
+		{ x = -60,  y = 212, z = 20,   sx = 88, sz = 44 },
+		{ x = 150,  y = 215, z = -160, sx = 72, sz = 40 },
+	}
+
+	for i, cfg in ipairs(cloudConfigs) do
+		local c = Instance.new("Part")
+		c.Name = "MCCloud_" .. i
+		c.Size = Vector3.new(cfg.sx, 10, cfg.sz)
+		c.Color = Color3.fromRGB(250, 253, 255)
+		c.Material = Enum.Material.SmoothPlastic
+		c.TopSurface = Enum.SurfaceType.Smooth
+		c.BottomSurface = Enum.SurfaceType.Smooth
+		c.Transparency = 0.08
+		c.Anchored = true
+		c.CanCollide = false
+		c.CanTouch = false
+		c.CanQuery = false
+		c.CastShadow = false
+		c.Parent = skyBlocksFolder
+
+		table.insert(clouds, {
+			part = c,
+			ox = cfg.x,
+			oy = cfg.y,
+			oz = cfg.z,
+		})
+	end
+
+	local drift = 0
+	skyRenderConnection = RunService.RenderStepped:Connect(function(dt)
+		if not isShaderOn then return end
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local center = hrp and hrp.Position or Vector3.new(0, 0, 0)
+
+		drift = (drift + dt * 8) % 600
+
+		sunPart.CFrame = CFrame.new(center.X + 90, center.Y + 260, center.Z - 140)
+		sunRim.CFrame = CFrame.new(center.X + 90, center.Y + 261, center.Z - 140)
+
+		for _, item in ipairs(clouds) do
+			if item.part and item.part.Parent then
+				local wx = ((item.ox + drift + 300) % 600) - 300
+				item.part.CFrame = CFrame.new(center.X + wx, center.Y + item.oy, center.Z + item.oz)
+			end
+		end
+	end)
+end
+
+local function setMinecraftSkyShader(enable)
+	if enable then
+		if savedLighting then return end
+
+		savedLighting = {
+			Ambient = Lighting.Ambient,
+			OutdoorAmbient = Lighting.OutdoorAmbient,
+			Brightness = Lighting.Brightness,
+			ColorShift_Bottom = Lighting.ColorShift_Bottom,
+			ColorShift_Top = Lighting.ColorShift_Top,
+			FogColor = Lighting.FogColor,
+			FogEnd = Lighting.FogEnd,
+			FogStart = Lighting.FogStart,
+			GlobalShadows = Lighting.GlobalShadows,
+			ClockTime = Lighting.ClockTime,
+		}
+
+		for _, child in ipairs(Lighting:GetChildren()) do
+			if child:IsA("PostEffect") then
+				savedLighting[child] = child.Enabled
+				child.Enabled = false
+			elseif child:IsA("Sky") then
+				savedLighting[child] = child.Parent
+				child.Parent = nil
+			end
+		end
+
+		Lighting.ClockTime = 12.2
+		Lighting.Brightness = 2.85
+		Lighting.Ambient = Color3.fromRGB(136, 152, 168)
+		Lighting.OutdoorAmbient = Color3.fromRGB(168, 198, 232)
+		Lighting.ColorShift_Top = Color3.fromRGB(224, 244, 255)
+		Lighting.ColorShift_Bottom = Color3.fromRGB(132, 168, 128)
+		Lighting.GlobalShadows = true
+		Lighting.FogColor = Color3.fromRGB(148, 198, 255)
+		Lighting.FogStart = 90
+		Lighting.FogEnd = 520
+
+		local mcSky = Instance.new("Sky")
+		mcSky.Name = "MinecraftBlueSky"
+		mcSky.SkyboxBk = ""
+		mcSky.SkyboxDn = ""
+		mcSky.SkyboxFt = ""
+		mcSky.SkyboxLf = ""
+		mcSky.SkyboxRt = ""
+		mcSky.SkyboxUp = ""
+		mcSky.CelestialBodiesShown = false
+		mcSky.StarCount = 0
+		mcSky.Parent = Lighting
+		table.insert(createdShaderInstances, mcSky)
+
+		local cc = Instance.new("ColorCorrectionEffect")
+		cc.Name = "MCSkyColorCorrection"
+		cc.Brightness = 0.04
+		cc.Contrast = 0.18
+		cc.Saturation = 0.24
+		cc.TintColor = Color3.fromRGB(236, 246, 255)
+		cc.Parent = Lighting
+		table.insert(createdShaderInstances, cc)
+
+		local bloom = Instance.new("BloomEffect")
+		bloom.Name = "MCSkyBloom"
+		bloom.Intensity = 0.34
+		bloom.Size = 18
+		bloom.Threshold = 1.08
+		bloom.Parent = Lighting
+		table.insert(createdShaderInstances, bloom)
+
+		local atmo = Instance.new("Atmosphere")
+		atmo.Name = "MCSkyAtmosphere"
+		atmo.Density = 0.22
+		atmo.Offset = 0.28
+		atmo.Color = Color3.fromRGB(138, 194, 255)
+		atmo.Decay = Color3.fromRGB(116, 174, 248)
+		atmo.Glare = 0.20
+		atmo.Haze = 1.1
+		atmo.Parent = Lighting
+		table.insert(createdShaderInstances, atmo)
+
+		savedWorldMaterials = {}
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("BasePart") and (not player.Character or not obj:IsDescendantOf(player.Character)) then
+				if obj.Material ~= Enum.Material.SmoothPlastic and obj.Material ~= Enum.Material.ForceField and obj.Material ~= Enum.Material.Neon then
+					savedWorldMaterials[obj] = obj.Material
+					obj.Material = Enum.Material.SmoothPlastic
+				end
+			end
+		end
+
+		createMinecraftSkyBlocks()
+	else
+		destroyMinecraftSkyBlocks()
+
+		for _, inst in ipairs(createdShaderInstances) do
+			if inst and inst.Parent then
+				inst:Destroy()
+			end
+		end
+		createdShaderInstances = {}
+
+		if savedLighting then
+			Lighting.Ambient = savedLighting.Ambient
+			Lighting.OutdoorAmbient = savedLighting.OutdoorAmbient
+			Lighting.Brightness = savedLighting.Brightness
+			Lighting.ColorShift_Bottom = savedLighting.ColorShift_Bottom
+			Lighting.ColorShift_Top = savedLighting.ColorShift_Top
+			Lighting.FogColor = savedLighting.FogColor
+			Lighting.FogEnd = savedLighting.FogEnd
+			Lighting.FogStart = savedLighting.FogStart
+			Lighting.GlobalShadows = savedLighting.GlobalShadows
+			Lighting.ClockTime = savedLighting.ClockTime
+
+			for obj, val in pairs(savedLighting) do
+				if typeof(obj) == "Instance" then
+					if obj:IsA("PostEffect") and obj.Parent then
+						obj.Enabled = val
+					elseif obj:IsA("Sky") then
+						obj.Parent = val
+					end
+				end
+			end
+			savedLighting = nil
+		end
+
+		for part, origMat in pairs(savedWorldMaterials) do
+			if part and part.Parent then
+				part.Material = origMat
+			end
+		end
+		savedWorldMaterials = {}
+	end
+end
+
+-- ==========================================
+-- 2. アバター透明化・二足歩行マイクラのブタ生成（消えないガード付き）
+-- ==========================================
+local function setOriginalCharacterInvisible(character, invisible)
+	if not character then return end
+
+	if invisible then
+		for _, desc in ipairs(character:GetDescendants()) do
+			if desc:FindFirstAncestorOfClass("Tool") then
+				continue
+			end
+
+			if desc:IsA("BasePart") then
+				if desc.Name ~= "HumanoidRootPart" then
+					if savedTransparencies[desc] == nil then
+						savedTransparencies[desc] = desc.LocalTransparencyModifier
+					end
+					desc.LocalTransparencyModifier = 1
+				end
+			elseif desc:IsA("Decal") or desc:IsA("Texture") then
+				if savedTransparencies[desc] == nil then
+					savedTransparencies[desc] = desc.Transparency
+				end
+				desc.Transparency = 1
+			elseif desc:IsA("Accessory") then
+				local handle = desc:FindFirstChild("Handle")
+				if handle and handle:IsA("BasePart") then
+					if savedTransparencies[handle] == nil then
+						savedTransparencies[handle] = handle.LocalTransparencyModifier
+					end
+					handle.LocalTransparencyModifier = 1
+				end
+			end
+		end
+	else
+		for obj, origVal in pairs(savedTransparencies) do
+			if obj and obj.Parent then
+				if obj:IsA("BasePart") then
+					obj.LocalTransparencyModifier = origVal
+				elseif obj:IsA("Decal") or obj:IsA("Texture") then
+					obj.Transparency = origVal
+				end
+			end
+		end
+		savedTransparencies = {}
+	end
+end
+
+local function makeBlockPart(name, size, color, parent)
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Size = size
+	p.Color = color
+	p.Material = Enum.Material.SmoothPlastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	p.Massless = true
+	p.CastShadow = false
+	p.Parent = parent
+	return p
+end
+
+local function ensureVisualFolder()
+	if not visualFolder or not visualFolder.Parent then
+		local existing = workspace:FindFirstChild("MinecraftPigVisualFolder")
+		if existing then
+			visualFolder = existing
+		else
+			visualFolder = Instance.new("Folder")
+			visualFolder.Name = "MinecraftPigVisualFolder"
+			visualFolder.Parent = workspace
+		end
+	end
+	return visualFolder
+end
+
+local function buildStandingMinecraftPig()
+	local folder = ensureVisualFolder()
+	local model = Instance.new("Model")
+	model.Name = "StandingMinecraftPig"
+	local tracked = {}
+
+	local HEAD_SIZE = Vector3.new(1.36, 1.36, 1.36) * SCALE
+	local TORSO_SIZE = Vector3.new(1.52, 1.84, 1.08) * SCALE
+	local ARM_SIZE = Vector3.new(0.58, 1.56, 0.58) * SCALE
+	local LEG_SIZE = Vector3.new(0.64, 1.48, 0.64) * SCALE
+
+	local head = makeBlockPart("Head", HEAD_SIZE, P.PigPink, model)
+	local torso = makeBlockPart("Torso", TORSO_SIZE, P.PigPink, model)
+	local leftArm = makeBlockPart("LeftArm", ARM_SIZE, P.PigPink, model)
+	local rightArm = makeBlockPart("RightArm", ARM_SIZE, P.PigPink, model)
+	local leftLeg = makeBlockPart("LeftLeg", LEG_SIZE, P.PigPink, model)
+	local rightLeg = makeBlockPart("RightLeg", LEG_SIZE, P.PigPink, model)
+
+	local hx, hy, hz = HEAD_SIZE.X, HEAD_SIZE.Y, HEAD_SIZE.Z
+	local tx, ty, tz = TORSO_SIZE.X, TORSO_SIZE.Y, TORSO_SIZE.Z
+	local ax, ay, az = ARM_SIZE.X, ARM_SIZE.Y, ARM_SIZE.Z
+	local lx, ly, lz = LEG_SIZE.X, LEG_SIZE.Y, LEG_SIZE.Z
+
+	-- 頭部パーツ
+	local headTopShadeL = makeBlockPart("HeadTopShadeL", Vector3.new(hx * 0.16, 0.03, hz * 0.42), P.PigShade, model)
+	local headTopShadeR = makeBlockPart("HeadTopShadeR", Vector3.new(hx * 0.16, 0.03, hz * 0.42), P.PigShade, model)
+	local headBottomShade = makeBlockPart("HeadBottomShade", Vector3.new(hx * 1.005, hy * 0.12, hz * 1.005), P.PigShade, model)
+
+	local snoutMain = makeBlockPart("SnoutMain", Vector3.new(hx * 0.50, hy * 0.375, hz * 0.16), P.PigLight, model)
+	local snoutTopRim = makeBlockPart("SnoutTopRim", Vector3.new(hx * 0.50, hy * 0.08, hz * 0.17), P.PigShade, model)
+	local snoutBottomRim = makeBlockPart("SnoutBottomRim", Vector3.new(hx * 0.50, hy * 0.08, hz * 0.17), P.PigShade, model)
+
+	local nostrilL = makeBlockPart("NostrilL", Vector3.new(hx * 0.125, hy * 0.125, 0.04), P.NostrilBrown, model)
+	local nostrilR = makeBlockPart("NostrilR", Vector3.new(hx * 0.125, hy * 0.125, 0.04), P.NostrilBrown, model)
+
+	local leftEyeBlack = makeBlockPart("LeftEyeBlack", Vector3.new(hx * 0.125, hy * 0.125, 0.04), P.EyeBlack, model)
+	local leftEyeWhite = makeBlockPart("LeftEyeWhite", Vector3.new(hx * 0.125, hy * 0.125, 0.04), P.EyeWhite, model)
+	local rightEyeWhite = makeBlockPart("RightEyeWhite", Vector3.new(hx * 0.125, hy * 0.125, 0.04), P.EyeWhite, model)
+	local rightEyeBlack = makeBlockPart("RightEyeBlack", Vector3.new(hx * 0.125, hy * 0.125, 0.04), P.EyeBlack, model)
+
+	table.insert(tracked, { part = headTopShadeL, base = head, offset = CFrame.new(-hx * 0.18, hy * 0.505, -hz * 0.05), isHeadGroup = true })
+	table.insert(tracked, { part = headTopShadeR, base = head, offset = CFrame.new(hx * 0.18, hy * 0.505, -hz * 0.05), isHeadGroup = true })
+	table.insert(tracked, { part = headBottomShade, base = head, offset = CFrame.new(0, -hy * 0.44, 0), isHeadGroup = true })
+
+	table.insert(tracked, { part = snoutMain, base = head, offset = CFrame.new(0, -hy * 0.18, -hz * 0.57), isHeadGroup = true })
+	table.insert(tracked, { part = snoutTopRim, base = head, offset = CFrame.new(0, -hy * 0.02, -hz * 0.575), isHeadGroup = true })
+	table.insert(tracked, { part = snoutBottomRim, base = head, offset = CFrame.new(0, -hy * 0.34, -hz * 0.575), isHeadGroup = true })
+
+	table.insert(tracked, { part = nostrilL, base = head, offset = CFrame.new(-hx * 0.185, -hy * 0.18, -hz * 0.652), isHeadGroup = true })
+	table.insert(tracked, { part = nostrilR, base = head, offset = CFrame.new(hx * 0.185, -hy * 0.18, -hz * 0.652), isHeadGroup = true })
+
+	table.insert(tracked, { part = leftEyeBlack, base = head, offset = CFrame.new(-hx * 0.435, 0, -hz * 0.505), isHeadGroup = true })
+	table.insert(tracked, { part = leftEyeWhite, base = head, offset = CFrame.new(-hx * 0.31, 0, -hz * 0.505), isHeadGroup = true })
+	table.insert(tracked, { part = rightEyeWhite, base = head, offset = CFrame.new(hx * 0.31, 0, -hz * 0.505), isHeadGroup = true })
+	table.insert(tracked, { part = rightEyeBlack, base = head, offset = CFrame.new(hx * 0.435, 0, -hz * 0.505), isHeadGroup = true })
+
+	-- 胴体パーツ＋しっぽ
+	local bellyPatch = makeBlockPart("BellyPatch", Vector3.new(tx * 0.68, ty * 0.72, 0.04), P.PigLight, model)
+	local torsoShadeBottom = makeBlockPart("TorsoShadeBottom", Vector3.new(tx * 1.01, ty * 0.12, tz * 1.01), P.PigShade, model)
+	local torsoSideL = makeBlockPart("TorsoSideL", Vector3.new(0.04, ty * 0.86, tz * 0.74), P.PigShade, model)
+	local torsoSideR = makeBlockPart("TorsoSideR", Vector3.new(0.04, ty * 0.86, tz * 0.74), P.PigShade, model)
+
+	local tailPart1 = makeBlockPart("PigTail1", Vector3.new(0.22, 0.22, 0.24) * SCALE, P.PigLight, model)
+	local tailPart2 = makeBlockPart("PigTail2", Vector3.new(0.22, 0.34, 0.18) * SCALE, P.PigShade, model)
+
+	table.insert(tracked, { part = bellyPatch, base = torso, offset = CFrame.new(0, -ty * 0.04, -tz * 0.505), isHeadGroup = false })
+	table.insert(tracked, { part = torsoShadeBottom, base = torso, offset = CFrame.new(0, -ty * 0.44, 0), isHeadGroup = false })
+	table.insert(tracked, { part = torsoSideL, base = torso, offset = CFrame.new(-tx * 0.505, 0, 0), isHeadGroup = false })
+	table.insert(tracked, { part = torsoSideR, base = torso, offset = CFrame.new(tx * 0.505, 0, 0), isHeadGroup = false })
+	table.insert(tracked, { part = tailPart1, base = torso, offset = CFrame.new(0, -ty * 0.28, tz * 0.58), isHeadGroup = false })
+	table.insert(tracked, { part = tailPart2, base = torso, offset = CFrame.new(0.08 * SCALE, -ty * 0.16, tz * 0.68), isHeadGroup = false })
+
+	-- 両腕
+	for _, arm in ipairs({leftArm, rightArm}) do
+		local armTopShade = makeBlockPart("ArmTopShade", Vector3.new(ax * 1.01, ay * 0.12, az * 1.01), P.PigShade, model)
+		local handHoofL = makeBlockPart("HandHoofL", Vector3.new(ax * 0.32, ay * 0.16, az * 1.02), P.HoofBrown, model)
+		local handHoofR = makeBlockPart("HandHoofR", Vector3.new(ax * 0.32, ay * 0.16, az * 1.02), P.HoofBrown, model)
+
+		table.insert(tracked, { part = armTopShade, base = arm, offset = CFrame.new(0, ay * 0.44, 0), isHeadGroup = false })
+		table.insert(tracked, { part = handHoofL, base = arm, offset = CFrame.new(-ax * 0.24, -ay * 0.42, 0), isHeadGroup = false })
+		table.insert(tracked, { part = handHoofR, base = arm, offset = CFrame.new(ax * 0.24, -ay * 0.42, 0), isHeadGroup = false })
+	end
+
+	-- 両足＋蹄
+	for _, leg in ipairs({leftLeg, rightLeg}) do
+		local legTopShade = makeBlockPart("LegTopShade", Vector3.new(lx * 1.01, ly * 0.12, lz * 1.01), P.PigShade, model)
+		local footHoofL = makeBlockPart("FootHoofL", Vector3.new(lx * 0.32, ly * 0.16, lz * 1.02), P.HoofBrown, model)
+		local footHoofR = makeBlockPart("FootHoofR", Vector3.new(lx * 0.32, ly * 0.16, lz * 1.02), P.HoofBrown, model)
+
+		table.insert(tracked, { part = legTopShade, base = leg, offset = CFrame.new(0, ly * 0.44, 0), isHeadGroup = false })
+		table.insert(tracked, { part = footHoofL, base = leg, offset = CFrame.new(-lx * 0.24, -ly * 0.42, 0), isHeadGroup = false })
+		table.insert(tracked, { part = footHoofR, base = leg, offset = CFrame.new(lx * 0.24, -ly * 0.42, 0), isHeadGroup = false })
+	end
+
+	model.PrimaryPart = torso
+	model.Parent = folder
+
+	return model, {
+		Head = head,
+		Torso = torso,
+		LeftArm = leftArm,
+		RightArm = rightArm,
+		LeftLeg = leftLeg,
+		RightLeg = rightLeg,
+	}, tracked
+end
+
+-- ==========================================
+-- 3. 二足歩行マイクラのブタのアニメーション（歩行・座り・両手上げ対応）
+-- ==========================================
+local function updateMinecraftPigPose(char, hum, parts, walkCycle, idleCycle, moveBlend, sitBlend)
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+
+	local upperTorso = char:FindFirstChild("UpperTorso")
+	local lowerTorso = char:FindFirstChild("LowerTorso")
+	local baseTorsoCF = (upperTorso and lowerTorso)
+		and upperTorso.CFrame:Lerp(lowerTorso.CFrame, 0.45)
+		or (char:FindFirstChild("Torso") and char.Torso.CFrame or hrp.CFrame)
+
+	local effectiveMove = moveBlend * (1 - sitBlend * 0.85)
+
+	-- 歩行時の上下バウンス＆揺れ
+	local standLean = -math.rad(3 + 4 * effectiveMove)
+	local sitLean = math.rad(6)
+	local mcLean = standLean + (sitLean - standLean) * sitBlend
+
+	local mcRollZ = math.sin(walkCycle) * 0.08 * effectiveMove
+	local mcYawY = math.cos(walkCycle) * 0.06 * effectiveMove
+	local mcBounceY = math.abs(math.sin(walkCycle)) * 0.14 * effectiveMove - (0.34 * SCALE) * sitBlend
+
+	local torsoCF = baseTorsoCF
+		* CFrame.new(0, mcBounceY - 0.04 * SCALE, 0.04 * SCALE * sitBlend)
+		* CFrame.Angles(mcLean, mcYawY, mcRollZ)
+	parts.Torso.CFrame = torsoCF
+
+	-- 頭
+	local headCenterY = (1.84 * 0.5 + 1.36 * 0.5) * SCALE - 0.02
+	local lookAroundY = math.sin(idleCycle * 0.95) * 0.22 * (1 - effectiveMove * 0.5)
+	local headTiltZ = math.cos(idleCycle * 0.75) * 0.09 + math.sin(walkCycle) * 0.05 * effectiveMove
+
+	parts.Head.CFrame = torsoCF
+		* CFrame.new(0, headCenterY, -0.08 * SCALE)
+		* CFrame.Angles(-mcLean * 0.5, lookAroundY, headTiltZ)
+
+	-- 両腕（両手上げ＞ツール＞座り／歩行スイング）
+	local armX = (1.52 * 0.5 + 0.58 * 0.5) * SCALE - 0.01
+	local armShoulderY = (1.84 * 0.42) * SCALE
+	local lPivot = torsoCF * CFrame.new(-armX, armShoulderY, 0)
+	local rPivot = torsoCF * CFrame.new(armX, armShoulderY, 0)
+	local equippedTool = char:FindFirstChildOfClass("Tool")
+
+	if isHandsUpOn then
+		local waveL = math.sin(idleCycle * 3.2) * 0.07
+		local waveR = -math.sin(idleCycle * 3.2) * 0.07
+		local raiseAngle = math.rad(168)
+		parts.LeftArm.CFrame = (lPivot * CFrame.Angles(raiseAngle, 0, -0.14 + waveL)) * CFrame.new(0, -1.56 * 0.44 * SCALE, 0)
+		parts.RightArm.CFrame = (rPivot * CFrame.Angles(raiseAngle, 0, 0.14 + waveR)) * CFrame.new(0, -1.56 * 0.44 * SCALE, 0)
+	elseif equippedTool then
+		local lArmDefault = torsoCF * CFrame.new(-armX, 0, 0)
+		local rArmDefault = torsoCF * CFrame.new(armX, 0, 0)
+		local rUpperArm = char:FindFirstChild("RightUpperArm")
+		local rLowerArm = char:FindFirstChild("RightLowerArm")
+		local rRaw = (rUpperArm and rLowerArm) and rUpperArm.CFrame:Lerp(rLowerArm.CFrame, 0.5) or (char:FindFirstChild("Right Arm") and char["Right Arm"].CFrame)
+
+		local lUpperArm = char:FindFirstChild("LeftUpperArm")
+		local lLowerArm = char:FindFirstChild("LeftLowerArm")
+		local lRaw = (lUpperArm and lLowerArm) and lUpperArm.CFrame:Lerp(lLowerArm.CFrame, 0.5) or (char:FindFirstChild("Left Arm") and char["Left Arm"].CFrame)
+
+		if rRaw then
+			local rot = rRaw - rRaw.Position
+			local pos = rArmDefault.Position:Lerp(rRaw.Position, 0.4)
+			parts.RightArm.CFrame = CFrame.new(pos) * rot
+		else
+			parts.RightArm.CFrame = rArmDefault * CFrame.Angles(math.rad(85), 0, 0)
+		end
+
+		if lRaw then
+			local rot = lRaw - lRaw.Position
+			local pos = lArmDefault.Position:Lerp(lRaw.Position, 0.4)
+			parts.LeftArm.CFrame = CFrame.new(pos) * rot
+		else
+			parts.LeftArm.CFrame = lArmDefault
+		end
+
+		local handle = equippedTool:FindFirstChild("Handle")
+		if handle and handle:IsA("BasePart") then
+			handle.LocalTransparencyModifier = 0
+			local handCF = parts.RightArm.CFrame * CFrame.new(0, -1.56 * 0.42 * SCALE, -0.58 * 0.25 * SCALE)
+			handle.CFrame = handCF * equippedTool.Grip:Inverse()
+		end
+	else
+		local idleArmZ = math.sin(idleCycle * 1.4) * 0.04 + 0.05
+		local walkSwingL = -math.sin(walkCycle) * 0.68 * effectiveMove
+		local walkSwingR = math.sin(walkCycle) * 0.68 * effectiveMove
+		local sitArmPitch = math.rad(28)
+
+		local lSwingX = walkSwingL * (1 - sitBlend) + sitArmPitch * sitBlend
+		local rSwingX = walkSwingR * (1 - sitBlend) + sitArmPitch * sitBlend
+
+		parts.LeftArm.CFrame = (lPivot * CFrame.Angles(lSwingX, 0, -idleArmZ)) * CFrame.new(0, -1.56 * 0.44 * SCALE, 0)
+		parts.RightArm.CFrame = (rPivot * CFrame.Angles(rSwingX, 0, idleArmZ)) * CFrame.new(0, -1.56 * 0.44 * SCALE, 0)
+	end
+
+	-- 両足（座り時はしっかり前へ投げ出し、歩行時は交互に足を上げて前に出す）
+	local legX = (0.64 * 0.58) * SCALE
+	local legHipY = -(1.84 * 0.46) * SCALE
+
+	local leftPhase = math.sin(walkCycle)
+	local rightPhase = math.sin(walkCycle + math.pi)
+
+	local walkLiftL = math.max(0, leftPhase) * 0.34 * effectiveMove
+	local walkLiftR = math.max(0, rightPhase) * 0.34 * effectiveMove
+	local walkFwdL = -leftPhase * 0.32 * effectiveMove
+	local walkFwdR = -rightPhase * 0.32 * effectiveMove
+	local walkPitchL = leftPhase * 0.66 * effectiveMove
+	local walkPitchR = rightPhase * 0.66 * effectiveMove
+
+	-- 座った時に足が前（-Z方向）へ出るように設定
+	local sitLiftY = 0.24 * SCALE
+	local sitFwdZ = -0.66 * SCALE
+	local sitPitch = -math.rad(82)
+
+	local leftLiftY = walkLiftL * (1 - sitBlend) + sitLiftY * sitBlend
+	local rightLiftY = walkLiftR * (1 - sitBlend) + sitLiftY * sitBlend
+
+	local leftForwardZ = walkFwdL * (1 - sitBlend) + sitFwdZ * sitBlend
+	local rightForwardZ = walkFwdR * (1 - sitBlend) + sitFwdZ * sitBlend
+
+	local leftPitch = walkPitchL * (1 - sitBlend) + sitPitch * sitBlend
+	local rightPitch = walkPitchR * (1 - sitBlend) + sitPitch * sitBlend
+
+	local lLegPivot = torsoCF * CFrame.new(-legX, legHipY + leftLiftY, leftForwardZ)
+	local rLegPivot = torsoCF * CFrame.new(legX, legHipY + rightLiftY, rightForwardZ)
+
+	parts.LeftLeg.CFrame = (lLegPivot * CFrame.Angles(leftPitch, 0, 0)) * CFrame.new(0, -1.48 * 0.5 * SCALE, 0)
+	parts.RightLeg.CFrame = (rLegPivot * CFrame.Angles(rightPitch, 0, 0)) * CFrame.new(0, -1.48 * 0.5 * SCALE, 0)
+end
+
+local function applyHeadVisibility(parts, tracked, headless)
+	local trans = headless and 1 or 0
+	parts.Head.Transparency = trans
+	for _, item in ipairs(tracked) do
+		if item.isHeadGroup then
+			item.part.Transparency = trans
+		end
+	end
+end
+
+local function destroyPigModel()
+	if pigModel then
+		pigModel:Destroy()
+		pigModel = nil
+	end
+	currentParts = nil
+	currentTracked = nil
+end
+
+local function spawnPigModel()
+	destroyPigModel()
+	local model, parts, tracked = buildStandingMinecraftPig()
+	pigModel = model
+	currentParts = parts
+	currentTracked = tracked
+end
+
+local function refreshPigVisual()
+	if renderConnection then
+		renderConnection:Disconnect()
+		renderConnection = nil
+	end
+	destroyPigModel()
+
+	local character = player.Character
+	if not isPigOn then
+		setOriginalCharacterInvisible(character, false)
+		return
+	end
+
+	if character then
+		setOriginalCharacterInvisible(character, true)
+	end
+	spawnPigModel()
+
+	local walkCycle = 0
+	local idleCycle = 0
+	local moveBlend = 0
+	local sitBlend = 0
+
+	renderConnection = RunService.RenderStepped:Connect(function(dt)
+		if not isPigOn then return end
+
+		if not pigModel or not pigModel.Parent or not currentParts or not currentParts.Torso or not currentParts.Torso.Parent then
+			spawnPigModel()
+		end
+
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not char or not hum or not hrp then return end
+
+		setOriginalCharacterInvisible(char, true)
+
+		if isSitPoseOn then
+			pcall(function()
+				hum.Sit = true
+			end)
+		end
+
+		local isSitting = isSitPoseOn or hum.Sit or (hum:GetState() == Enum.HumanoidStateType.Seated)
+		local targetSitBlend = isSitting and 1 or 0
+		sitBlend += (targetSitBlend - sitBlend) * math.min(1, dt * 12)
+
+		idleCycle += dt * 2.3
+		local isMoving = hum.MoveDirection.Magnitude > 0.05
+		local targetMoveBlend = (isMoving and not isSitting) and 1 or 0
+		moveBlend += (targetMoveBlend - moveBlend) * math.min(1, dt * 10)
+
+		if moveBlend > 0.01 then
+			walkCycle += dt * 9.8 * moveBlend
+		else
+			walkCycle = 0
+		end
+
+		updateMinecraftPigPose(char, hum, currentParts, walkCycle, idleCycle, moveBlend, sitBlend)
+
+		for _, item in ipairs(currentTracked) do
+			if item.part and item.part.Parent and item.base and item.base.Parent then
+				item.part.CFrame = item.base.CFrame * item.offset
+			end
+		end
+
+		applyHeadVisibility(currentParts, currentTracked, isHeadlessOn)
+	end)
+end
+
+-- ==========================================
+-- 4. 左上の開閉ボタン＋ドラッグ移動可能なメニュー枠
+-- ==========================================
+local gui = Instance.new("ScreenGui")
+gui.Name = "MinecraftPigHubGui"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+-- 左上に固定の開閉ボタン（1個）
+local menuToggleBtn = Instance.new("TextButton")
+menuToggleBtn.Name = "TopLeftMenuButton"
+menuToggleBtn.Size = UDim2.new(0, 116, 0, 34)
+menuToggleBtn.Position = UDim2.new(0, 12, 0, 12)
+menuToggleBtn.BackgroundColor3 = Color3.fromRGB(46, 30, 34)
+menuToggleBtn.TextColor3 = Color3.fromRGB(255, 240, 242)
+menuToggleBtn.Font = Enum.Font.GothamBold
+menuToggleBtn.TextSize = 12
+menuToggleBtn.Text = "🐷 メニュー ▼"
+menuToggleBtn.BorderSizePixel = 0
+menuToggleBtn.Parent = gui
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 8)
+toggleCorner.Parent = menuToggleBtn
+
+local toggleStroke = Instance.new("UIStroke")
+toggleStroke.Color = P.PigPink
+toggleStroke.Thickness = 2
+toggleStroke.Parent = menuToggleBtn
+
+-- ドラッグ移動可能なメニュー枠
+local frame = Instance.new("Frame")
+frame.Name = "PigFrame"
+frame.Size = UDim2.new(0, 194, 0, 244)
+frame.Position = UDim2.new(0, 12, 0, 54)
+frame.BackgroundColor3 = Color3.fromRGB(46, 30, 34)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Visible = isMenuOpen
+frame.Parent = gui
+
+local frameCorner = Instance.new("UICorner")
+frameCorner.CornerRadius = UDim.new(0, 10)
+frameCorner.Parent = frame
+
+local frameStroke = Instance.new("UIStroke")
+frameStroke.Color = P.PigPink
+frameStroke.Thickness = 2
+frameStroke.Parent = frame
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -16, 0, 22)
+titleLabel.Position = UDim2.new(0, 8, 0, 4)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "🐷 マイクラのブタ (移動可)"
+titleLabel.TextColor3 = Color3.fromRGB(255, 236, 238)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 12
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = frame
+
+do
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	frame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragInput = input
+			dragStart = input.Position
+			startPos = frame.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	frame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+local function makeToggleButton(name, yPos, labelText)
+	local btn = Instance.new("TextButton")
+	btn.Name = name
+	btn.Size = UDim2.new(1, -16, 0, 36)
+	btn.Position = UDim2.new(0, 8, 0, yPos)
+	btn.BackgroundColor3 = Color3.fromRGB(68, 44, 50)
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Text = labelText .. ": OFF"
+	btn.BorderSizePixel = 0
+	btn.Parent = frame
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 7)
+	c.Parent = btn
+
+	return btn
+end
+
+local btnPig = makeToggleButton("PigButton", 30, "マイクラのブタ")
+local btnHeadless = makeToggleButton("HeadlessButton", 72, "首なしブタ")
+local btnShader = makeToggleButton("ShaderButton", 114, "空マイクラシェーダー")
+local btnHandsUp = makeToggleButton("HandsUpButton", 156, "両手を上げる")
+local btnSit = makeToggleButton("SitButton", 198, "座る")
+
+local function updateButtonUI()
+	menuToggleBtn.Text = isMenuOpen and "🐷 メニュー ▲" or "🐷 メニュー ▼"
+	frame.Visible = isMenuOpen
+
+	if isPigOn then
+		btnPig.Text = "マイクラのブタ: ON"
+		btnPig.BackgroundColor3 = P.PigShade
+	else
+		btnPig.Text = "マイクラのブタ: OFF"
+		btnPig.BackgroundColor3 = Color3.fromRGB(68, 44, 50)
+	end
+
+	if isHeadlessOn then
+		btnHeadless.Text = "首なしブタ: ON"
+		btnHeadless.BackgroundColor3 = Color3.fromRGB(168, 72, 86)
+	else
+		btnHeadless.Text = "首なしブタ: OFF"
+		btnHeadless.BackgroundColor3 = Color3.fromRGB(68, 44, 50)
+	end
+
+	if isShaderOn then
+		btnShader.Text = "空マイクラシェーダー: ON"
+		btnShader.BackgroundColor3 = Color3.fromRGB(58, 152, 224)
+	else
+		btnShader.Text = "空マイクラシェーダー: OFF"
+		btnShader.BackgroundColor3 = Color3.fromRGB(68, 44, 50)
+	end
+
+	if isHandsUpOn then
+		btnHandsUp.Text = "両手を上げる: ON"
+		btnHandsUp.BackgroundColor3 = Color3.fromRGB(205, 118, 92)
+	else
+		btnHandsUp.Text = "両手を上げる: OFF"
+		btnHandsUp.BackgroundColor3 = Color3.fromRGB(68, 44, 50)
+	end
+
+	if isSitPoseOn then
+		btnSit.Text = "座る: ON"
+		btnSit.BackgroundColor3 = Color3.fromRGB(142, 98, 186)
+	else
+		btnSit.Text = "座る: OFF"
+		btnSit.BackgroundColor3 = Color3.fromRGB(68, 44, 50)
+	end
+end
+
+menuToggleBtn.MouseButton1Click:Connect(function()
+	isMenuOpen = not isMenuOpen
+	updateButtonUI()
+end)
+
+btnPig.MouseButton1Click:Connect(function()
+	isPigOn = not isPigOn
+	if not isPigOn then
+		isHeadlessOn = false
+	end
+	updateButtonUI()
+	refreshPigVisual()
+end)
+
+btnHeadless.MouseButton1Click:Connect(function()
+	isHeadlessOn = not isHeadlessOn
+	if isHeadlessOn and not isPigOn then
+		isPigOn = true
+	end
+	updateButtonUI()
+	refreshPigVisual()
+end)
+
+btnShader.MouseButton1Click:Connect(function()
+	isShaderOn = not isShaderOn
+	updateButtonUI()
+	setMinecraftSkyShader(isShaderOn)
+end)
+
+btnHandsUp.MouseButton1Click:Connect(function()
+	isHandsUpOn = not isHandsUpOn
+	updateButtonUI()
+end)
+
+btnSit.MouseButton1Click:Connect(function()
+	isSitPoseOn = not isSitPoseOn
+	if not isSitPoseOn then
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			pcall(function()
+				hum.Sit = false
+			end)
+		end
+	end
+	updateButtonUI()
+end)
+
+updateButtonUI()
+
+charAddedConnection = player.CharacterAdded:Connect(function()
+	savedTransparencies = {}
+	isSitPoseOn = false
+	updateButtonUI()
+	task.wait(0.3)
+	if isPigOn then
+		refreshPigVisual()
+	end
+end)
