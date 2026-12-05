@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>バナナ認証サイト</title>
+<style>
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: radial-gradient(circle at top, #1b1535, #090a0f); color: #fff; padding: 20px;
+  }
+  .card {
+    width: 100%; max-width: 390px; background: rgba(20, 22, 34, 0.94);
+    border: 1px solid rgba(138, 92, 246, 0.45); border-radius: 16px;
+    padding: 24px; box-shadow: 0 12px 32px rgba(0,0,0,0.65); text-align: center;
+  }
+  h2 { margin: 0 0 8px; font-size: 21px; color: #c4b5fd; }
+  p { margin: 0 0 18px; font-size: 13px; color: #9ca3af; line-height: 1.5; }
+  input {
+    width: 100%; padding: 14px; border-radius: 10px; border: 1px solid #374151;
+    background: #111827; color: #fff; font-size: 16px; text-align: center;
+    margin-bottom: 12px; outline: none;
+  }
+  input:focus { border-color: #8b5cf6; }
+  button {
+    width: 100%; padding: 14px; border: none; border-radius: 10px;
+    font-size: 15px; font-weight: bold; color: #fff; cursor: pointer;
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    transition: opacity 0.2s, transform 0.1s; margin-bottom: 10px;
+  }
+  button:active { transform: scale(0.98); }
+  button.secondary { background: #1f2937; border: 1px solid #374151; }
+  .status { margin-top: 12px; font-size: 13px; min-height: 20px; line-height: 1.4; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+
+<div class="card" id="authBox">
+  <h2>🍌 バナナ認証サイト</h2>
+  <p>DiscordユーザーIDと名前を入力して認証コードを発行してください。</p>
+
+  <input type="text" id="discordUserId" placeholder="DiscordユーザーID（17〜20桁の数字）">
+  <input type="text" id="userName" placeholder="ユーザー名（任意）">
+  <button type="button" id="sendBtn" onclick="sendAuthWebhook()">Discordに認証コードを送信</button>
+
+  <div id="verifyArea" class="hidden" style="margin-top: 16px; border-top: 1px solid #374151; padding-top: 16px;">
+    <input type="tel" id="codeInput" placeholder="届いた6桁のコードを入力" maxlength="6">
+    <button type="button" class="secondary" onclick="verifyCode()">認証する</button>
+  </div>
+
+  <div class="status" id="statusText"></div>
+</div>
+
+<div class="card hidden" id="successBox">
+  <h2>🍌 バナナ認証完了</h2>
+  <p id="welcomeText">認証に成功しました！</p>
+  <button type="button" class="secondary" onclick="resetAuth()">最初からやり直す</button>
+</div>
+
+<script>
+const WEBHOOK_URL = "https://discord.com/api/webhooks/1578360896475107358/Xjffi_G9Hq7cmvtFeEtP9I0M4N2xyjPHE4etQPb8dV3ETs7BXZy1tsGir8EJgXWUocTj";
+const TARGET_ROLE_ID = "";
+
+window.addEventListener("DOMContentLoaded", () => {
+  const params = new URLSearchParams(window.location.search);
+  const urlCode = params.get("code");
+  const urlUid = params.get("uid");
+  const urlName = params.get("uname");
+
+  if (sessionStorage.getItem("is_verified") === "true") {
+    showSuccess(sessionStorage.getItem("auth_user") || "ゲスト");
+    return;
+  }
+
+  if (urlCode && /^\d{6}$/.test(urlCode)) {
+    const user = urlName ? decodeURIComponent(urlName) : (sessionStorage.getItem("auth_user") || "Discordユーザー");
+    const uid = urlUid || sessionStorage.getItem("auth_user_id") || "";
+    sessionStorage.setItem("auth_code", urlCode);
+    sessionStorage.setItem("auth_user", user);
+    if (uid) sessionStorage.setItem("auth_user_id", uid);
+    completeAuth(urlCode);
+  }
+});
+
+async function sendAuthWebhook() {
+  const status = document.getElementById("statusText");
+  const sendBtn = document.getElementById("sendBtn");
+  const discordUserId = document.getElementById("discordUserId").value.trim();
+  const userName = document.getElementById("userName").value.trim() || "Discordユーザー";
+
+  if (!/^\d{17,20}$/.test(discordUserId)) {
+    status.style.color = "#f87171";
+    status.textContent = "17〜20桁のDiscordユーザーIDを入力してください。";
+    return;
+  }
+
+  const code = Math.floor(100000 + Math.random() * 900000).toString();
+  sessionStorage.setItem("auth_code", code);
+  sessionStorage.setItem("auth_user", userName);
+  sessionStorage.setItem("auth_user_id", discordUserId);
+  sessionStorage.removeItem("completion_notified");
+
+  const baseUrl = window.location.href.split("?")[0];
+  const verifyLink = baseUrl.startsWith("http")
+    ? `${baseUrl}?code=${encodeURIComponent(code)}&uid=${encodeURIComponent(discordUserId)}&uname=${encodeURIComponent(userName)}`
+    : "";
+
+  sendBtn.disabled = true;
+  status.style.color = "#a78bfa";
+  status.textContent = "Discordへ認証コードを送信中...";
+
+  const payload = {
+    username: "バナナ認証システム",
+    embeds: [{
+      title: "🔑 新しい認証リクエスト",
+      color: 8936438,
+      fields: [
+        { name: "ユーザー", value: userName, inline: true },
+        { name: "対象ユーザー", value: `<@${discordUserId}>`, inline: true },
+        { name: "認証コード", value: `**\`${code}\`**`, inline: true },
+        ...(verifyLink ? [{ name: "ワンタップ認証リンク", value: `[ここをタップして認証](${verifyLink})` }] : [])
+      ],
+      timestamp: new Date().toISOString()
+    }]
+  };
+
+  try {
+    const res = await fetch(WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+
+    status.style.color = "#34d399";
+    status.textContent = "Discordに送信しました！コードを入力するかリンクを開いてください。";
+    document.getElementById("verifyArea").classList.remove("hidden");
+  } catch (err) {
+    status.style.color = "#f87171";
+    status.textContent = "送信失敗: " + err.message;
+  } finally {
+    sendBtn.disabled = false;
+  }
+}
+
+function verifyCode() {
+  const input = document.getElementById("codeInput").value.trim();
+  const saved = sessionStorage.getItem("auth_code");
+  const status = document.getElementById("statusText");
+
+  if (input && saved && input === saved) {
+    completeAuth(input);
+  } else {
+    status.style.color = "#f87171";
+    status.textContent = "認証コードが一致しません。";
+  }
+}
+
+async function notifyAuthSuccess(user, discordUserId, code) {
+  const notifiedKey = "completion_notified_" + (code || "default");
+  if (sessionStorage.getItem(notifiedKey) === "true") return;
+  sessionStorage.setItem(notifiedKey, "true");
+
+  const fields = [
+    { name: "表示名", value: user, inline: true }
+  ];
+  if (/^\d{17,20}$/.test(discordUserId)) {
+    fields.push({ name: "対象ユーザー", value: `<@${discordUserId}>`, inline: true });
+  }
+  if (/^\d{17,20}$/.test(TARGET_ROLE_ID)) {
+    fields.push({ name: "付与予定ロール", value: `<@&${TARGET_ROLE_ID}>`, inline: true });
+  }
+
+  const payload = {
+    username: "バナナ認証システム",
+    content: "バナナ認証完了",
+    embeds: [{
+      title: "🍌 バナナ認証完了",
+      color: 16766720,
+      fields: fields,
+      timestamp: new Date().toISOString()
+    }]
+  };
+
+  try {
+    await fetch(WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+  } catch (err) {
+    console.error("完了通知の送信に失敗しました:", err);
+  }
+}
+
+function completeAuth(code) {
+  sessionStorage.setItem("is_verified", "true");
+  const user = sessionStorage.getItem("auth_user") || "ゲスト";
+  const savedUserId = sessionStorage.getItem("auth_user_id") || "";
+  notifyAuthSuccess(user, savedUserId, code);
+  window.history.replaceState({}, document.title, window.location.pathname);
+  showSuccess(user);
+}
+
+function showSuccess(user) {
+  document.getElementById("authBox").classList.add("hidden");
+  document.getElementById("successBox").classList.remove("hidden");
+  document.getElementById("welcomeText").textContent = `${user} さん、バナナ認証が完了しました！`;
+}
+
+function resetAuth() {
+  sessionStorage.clear();
+  location.reload();
+}
+</script>
+</body>
+</html>
